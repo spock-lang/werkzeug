@@ -155,7 +155,7 @@ class Range:
         return self._private_range_for_length(length)
 
     def _private_range_for_length(self, length: int | None) -> tuple[int, int] | None:
-        if length is None or not self.ranges:
+        if length is None or length <= 0 or not self.ranges:
             return None
 
         start, stop = self.ranges[0]
