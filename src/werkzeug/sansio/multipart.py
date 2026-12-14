@@ -108,7 +108,7 @@ class MultipartDecoder:
         # epilogue boundary (for empty form-data) hence the matching
         # group to understand if it is an epilogue boundary.
         self.preamble_re = re.compile(
-            rb"%s?--%s(--[^\S\n\r]*%s?|[^\S\n\r]*%s)"
+            rb"%s?--%s(--[^\S\n\r]*(?:%s|\Z)|[^\S\n\r]*%s)"
             % (LINE_BREAK, re.escape(boundary), LINE_BREAK, LINE_BREAK),
             re.MULTILINE,
         )
@@ -117,9 +117,13 @@ class MultipartDecoder:
         # could be the epilogue boundary hence the matching group to
         # understand if it is an epilogue boundary.
         self.boundary_re = re.compile(
-            rb"%s--%s(--[^\S\n\r]*%s?|[^\S\n\r]*%s)"
+            rb"%s--%s(--[^\S\n\r]*(?:%s|\Z)|[^\S\n\r]*%s)"
             % (LINE_BREAK, re.escape(boundary), LINE_BREAK, LINE_BREAK),
             re.MULTILINE,
+        )
+        self._partial_boundary_suffix_re = re.compile(
+            rb"%s--%s(?:--?[^\S\n\r]*|[^\S\n\r]*)\r?\Z"
+            % (LINE_BREAK, re.escape(boundary)),
         )
         self._search_position = 0
         self._parts_decoded = 0
@@ -141,7 +145,9 @@ class MultipartDecoder:
         event: Event = NEED_DATA
         if self.state == State.PREAMBLE:
             match = self.preamble_re.search(self.buffer, self._search_position)
-            if match is not None:
+            if match is not None and not self._is_incomplete_boundary_match(
+                match, self.buffer
+            ):
                 if match.group(1).startswith(b"--"):
                     self.state = State.EPILOGUE
                 else:
@@ -254,6 +260,8 @@ class MultipartDecoder:
             more_data = True
         else:
             match = self.boundary_re.search(data)
+            if match is not None and self._is_incomplete_boundary_match(match, data):
+                match = None
             if match is not None:
                 if match.group(1).startswith(b"--"):
                     self.state = State.EPILOGUE
@@ -267,6 +275,18 @@ class MultipartDecoder:
                 )
             more_data = match is None
         return bytes(data[data_start:data_end]), del_index, more_data
+
+    def _is_incomplete_boundary_match(
+        self, match: t.Match[bytes], data: bytes | bytearray
+    ) -> bool:
+        if self.complete or match.end() < len(data):
+            return False
+        suffix = match.group(1)
+        if suffix.endswith(b"\r"):
+            return True
+        if suffix.startswith(b"--") and not suffix.endswith(b"\n"):
+            return True
+        return False
 
     def _last_partial_boundary_index(self, data: bytes | bytearray) -> int:
         # Find the last index following which a partial boundary
@@ -289,7 +309,11 @@ class MultipartDecoder:
         else:
             if last_cr < complete_boundary_index:
                 last_cr = len(data)
-        return min(last_nl, last_cr)
+        res = min(last_nl, last_cr)
+        suffix_match = self._partial_boundary_suffix_re.search(data)
+        if suffix_match is not None:
+            res = min(res, suffix_match.start())
+        return res
 
 
 class MultipartEncoder:
